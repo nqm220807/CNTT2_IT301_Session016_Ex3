@@ -53,6 +53,7 @@ def appear_in_order(out, lines):
 
 
 import inspect
+from don_thuoc import make_book, parse_items, add_order, orders_of, top_medicine, cancel_order
 
 
 def raises(kind, message, task):
@@ -69,100 +70,105 @@ def body_of(func):
     return inspect.getsource(func).split('"""', 2)[-1]
 
 
-def no_builtin_sort(module):
-    src = open(module.__file__, encoding="utf-8").read().split('"""', 2)[-1]
-    assert "sorted(" not in src and ".sort(" not in src, "không dùng sort(), sorted()"
-
-import suat_chieu
-from suat_chieu import make_shows, check_time, add_show, sort_shows, book
-
-
-def check_time_add_book():
-    s = make_shows()
-    assert check_time(" 08:00 ") == "08:00" and check_time("23:59") == "23:59"
-    for bad in ("07:59", "24:00", "9:15", "09:60", "09-15", "ab:cd", ""):
-        raises(ValueError, "Giờ chiếu phải có dạng HH:MM từ 08:00 đến 23:59", lambda: check_time(bad))
-    assert add_show(s, "s6", " Thám tử Kiên ", "16:20", "80") == "S6" and s[-1] == ["S6", "Thám tử Kiên", "16:20", 80]
-    raises(ValueError, "Mã suất trống hoặc đã có: S1", lambda: add_show(s, "s1", "X", "10:00", "5"))
-    raises(ValueError, "Số ghế phải là số nguyên từ 0 đến 200", lambda: add_show(s, "S7", "X", "10:00", "201"))
-    assert book(s, "s3", "5") == 0
-    raises(ValueError, "Suất S3 chỉ còn 0 ghế", lambda: book(s, "S3", "1"))
-    for bad in ("0", "11", "x"):
-        raises(ValueError, "Số vé phải từ 1 đến 10", lambda: book(s, "S1", bad))
-    raises(ValueError, "Không có suất S9", lambda: book(s, "s9", "1"))
+def check_parse():
+    assert parse_items(" para x2,vitc X1 ") == [("PARA", 2), ("VITC", 1)]
+    for bad in ("PARA", "PARA x0", "PARA x11", "P x1", "PARA x", "PA-RA x1", "PARA x2,,VITC x1"):
+        try:
+            parse_items(bad)
+        except ValueError as error:
+            assert str(error).startswith("Dòng thuốc sai dạng: "), str(error)
+        else:
+            raise AssertionError("phải báo lỗi với " + bad)
+    raises(ValueError, "Thuốc lặp trong đơn: PARA", lambda: parse_items("PARA x1, VITC x1, para x2"))
 
 
-def check_sort_modes():
-    s = make_shows()
-    rows, _ = sort_shows(s, "gio")
-    assert [r[0] for r in rows] == ["S2", "S4", "S3", "S1", "S5"]
-    rows, _ = sort_shows(s, "ghe")
-    assert [r[0] for r in rows] == ["S2", "S1", "S5", "S3", "S4"]
-    assert [r[0] for r in s] == ["S1", "S2", "S3", "S4", "S5"], "không được sửa lịch gốc"
-    no_builtin_sort(suat_chieu)
+def check_orders():
+    book = make_book()
+    assert orders_of(book, "0912 345 678") == ["DT0001", "DT0003"]
+    assert add_order(book, "0987654321", "PARA x1") == "DT0004"
+    assert orders_of(book, "0987654321") == ["DT0002", "DT0004"]
+    raises(ValueError, "Khách 0900000000 chưa có đơn", lambda: orders_of(book, "0900000000"))
+    raises(ValueError, "Số điện thoại phải gồm 10 chữ số, bắt đầu bằng 0", lambda: add_order(book, "12345", "PARA x1"))
+    before = book["next"]
+    try:
+        add_order(book, "0912345678", "PARA x99")
+    except ValueError:
+        pass
+    assert book["next"] == before, "đơn lỗi không được lấy mã đơn"
 
 
-def check_passes():
-    s = make_shows()
-    rows, _ = sort_shows(s, "gio")
-    assert sort_shows(rows, "gio")[1] == 1, "lịch đã xếp chỉ cần 1 lượt"
-    near = rows[:]
-    near[1], near[2] = near[2], near[1]
-    assert sort_shows(near, "gio")[1] == 2
-    assert sort_shows([], "ghe") == ([], 0)
+def check_top_cancel():
+    book = make_book()
+    assert top_medicine(book, "0912345678") == ("VITC", 4)
+    add_order(book, "0911111111", "B1 x2, B2 x2")
+    assert top_medicine(book, "0911111111") == ("B1", 2)
+    assert cancel_order(book, " dt0003 ") == "0912345678"
+    assert orders_of(book, "0912345678") == ["DT0001"] and top_medicine(book, "0912345678") == ("PARA", 2)
+    raises(ValueError, "Không có đơn DT0003", lambda: cancel_order(book, "DT0003"))
+    cancel_order(book, "DT0001")
+    raises(ValueError, "Khách 0912345678 chưa có đơn", lambda: orders_of(book, "0912345678"))
+
+
+def check_speed():
+    book = {"orders": {}, "by_phone": {}, "next": 1}
+    def work():
+        for i in range(30000):
+            add_order(book, "09%08d" % (i % 3000), "PARA x1, VITC x2")
+        return sum(len(orders_of(book, "09%08d" % i)) for i in range(3000))
+    assert run_limited(work, 3, "30.000 đơn và 3.000 lần tra phải xong trong 3 giây") == 30000
+    assert "for " not in body_of(orders_of), "orders_of: không duyệt toàn bộ đơn"
 
 
 def check_cli():
     out = run_cli()
     appear_in_order(out, [
-        "S2 | 09:15 | Lật Mặt 8 | 120 ghế trống", "S4 | 10:45 | Hoạt hình Tí Hon | Hết vé", "(xếp xong sau 3 lượt)",
-        "S1 | 19:30 | Mắt Biếc 2 | 42 ghế trống", "S5 | 21:50 | Lật Mặt 8 | 42 ghế trống",
-        "Lựa chọn không hợp lệ, vui lòng nhập 1 hoặc 2.", "Đã thêm suất S6",
-        "Lỗi: Giờ chiếu phải có dạng HH:MM từ 08:00 đến 23:59", "Đặt vé thành công. Còn 0 ghế",
-        "Lỗi: Suất S3 chỉ còn 0 ghế", "Lỗi: Số vé phải từ 1 đến 10", "Lỗi: Không có suất S9",
-        "Lựa chọn không hợp lệ, vui lòng nhập số từ 1 đến 4.", "Tạm biệt!",
+        "Các đơn: DT0001, DT0003", "Mua nhiều nhất: VITC (4)", "Lỗi: Thuốc lặp trong đơn: PARA",
+        "Lỗi: Dòng thuốc sai dạng: AMOX 2", "Đã tạo đơn DT0004.", "Lỗi: Khách 0900000000 chưa có đơn", "Lựa chọn không hợp lệ.",
+        "Đã hủy đơn của khách 0912345678.", "Lỗi: Không có đơn DT0009", "Các đơn: DT0003",
+        "Lựa chọn không hợp lệ, vui lòng nhập số từ 1 đến 4.", "Đang lưu 3 đơn. Tạm biệt!",
     ])
 
 
 CHECKS = [
-    ("Giờ chiếu, thêm suất, đặt vé", check_time_add_book),
-    ("Xếp theo giờ và theo ghế trống trên bản chép", check_sort_modes),
-    ("Cờ dừng sớm: số lượt", check_passes),
+    ("Đọc dòng thuốc, lỗi dạng và thuốc lặp", check_parse),
+    ("Tạo đơn, đơn của khách, mã đơn không nhảy khi lỗi", check_orders),
+    ("Thuốc mua nhiều nhất, hủy đơn", check_top_cancel),
+    ("30.000 đơn, tra theo khách không duyệt toàn bộ đơn", check_speed),
     ("Chạy thử main.py theo kịch bản phím", check_cli),
 ]
 
 
 # Các phím mục cuối tự gõ vào main.py, theo thứ tự (chuỗi rỗng là bấm Enter không nhập gì).
 KEYS = [
-    '1',
-    '1',
+    '2',
+    '0912345678',
     '1',
     '2',
+    '0912345678',
+    '2',
     '1',
+    '0987654321',
+    'PARA x1, VITC x2, para x3',
+    '1',
+    '0987654321',
+    'AMOX 2',
+    '1',
+    '0987 654 321',
+    'AMOX x2',
+    '2',
+    '0900000000',
+    '1',
+    '2',
+    '0912345678',
     '3',
-    '2',
-    's6',
-    'Thám tử Kiên',
-    '16:20',
-    '80',
-    '2',
-    'S7',
-    'Phim đêm',
-    '7:30',
-    '10',
     '3',
-    's3',
+    'dt0001',
+    '3',
+    'DT0009',
+    '2',
+    '0912345678',
+    '1',
     '5',
-    '3',
-    'S3',
-    '1',
-    '3',
-    'S1',
-    '12',
-    '3',
-    'S9',
-    '2',
-    'x',
     '4',
 ]
 
